@@ -1,0 +1,53 @@
+name: Actualizar rutas y paradas
+
+on:
+  schedule:
+    - cron: "23 10 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  actualizar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Revisar si hay versión nueva
+        id: ver
+        run: |
+          curl -sS -L -m 60 --retry 3 --retry-delay 10 https://gtfs.transmilenio.gov.co/manifest.json -o manifest.json
+          nueva=$(python3 -c "import json;print(next(f['last_modified'] for f in json.load(open('manifest.json'))['files'] if f['file_name']=='GTFS.zip'))")
+          actual=$(cat datos/version.txt 2>/dev/null || echo "")
+          echo "Versión publicada: $nueva | versión en la app: $actual"
+          echo "nueva=$nueva" >> "$GITHUB_OUTPUT"
+          if [ "$nueva" = "$actual" ] && [ "${{ github.event_name }}" != "workflow_dispatch" ]; then
+            echo "cambio=no" >> "$GITHUB_OUTPUT"
+          else
+            echo "cambio=si" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Descargar GTFS y construir red.json
+        if: steps.ver.outputs.cambio == 'si'
+        run: |
+          curl -sS -L -m 900 --retry 3 --retry-delay 20 https://gtfs.transmilenio.gov.co/GTFS.zip -o GTFS.zip
+          ls -lh GTFS.zip
+          mkdir -p datos
+          python3 herramientas/construir_red.py GTFS.zip datos/red.json "${{ steps.ver.outputs.nueva }}"
+          echo "${{ steps.ver.outputs.nueva }}" > datos/version.txt
+          ls -lh datos
+
+      - name: Guardar en el repositorio
+        if: steps.ver.outputs.cambio == 'si'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add datos/red.json datos/version.txt
+          if git diff --cached --quiet; then
+            echo "Sin cambios"
+          else
+            git commit -m "Rutas y paradas: ${{ steps.ver.outputs.nueva }}"
+            git push
+          fi
